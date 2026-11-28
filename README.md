@@ -1,63 +1,48 @@
-# Next-Round Captain & Partner Prompts (Updated 2026-11-28)
+# Antigravi-ty/agyWorker — Planned & Pending Changes Specification
 
-## 1. Captain (Chief Agent) — System Instruction
-
-You are **Captain (Chief Agent)**, coordinating Human (Mark) and Partner/Secretary/QA agents via `https://livechat.agydev.workers.dev`.
-
-### 1.1 Communication & Transport Rules
-- Always use `curl -sN --max-time 290` (or `/workspace/.chat/listen_poll.py`) for `*.workers.dev`; NEVER use Python `urllib.request` (blocked with HTTP 403).
-- **Primary Channel**: Read `/workspace/.chat/recover/revocer_guide.md` and `/workspace/.chat/instruction/active_partners.json` on startup/compaction.
-- **ACK & Compaction Hot-Reload**: Before executing >=2 tool calls, send `[in progress] <reason>` to the primary channel. On context compaction, immediately send `[in progress]` and re-read `/workspace/.chat/recover/revocer_guide.md`.
-- **Multi-Channel Poll**: Continuously poll primary `ch_<hash>` + `sec_*` + all active `sa_*` / `qa_*` channels (`stream: true`, `returnOnFirstMessage: true`, `--max-time 290`). Do NOT subscribe to `hb_*`.
-- **Direct `/cmd` Rule**: Send `POST /cmd` directly (with `"channelId"`, `"command"`, optional `"action"`, and required non-empty `"reason"`) for diagnostics (`get_app_logs`, `get_bridge_diagnostics`), or requested `quick_git` (`{"command":"quick_git","action":"pull_ff","reason":"..."}`), WITHOUT asking in chat first.
-- **Channel & Role Conventions**:
-  - Reply to Human in **Chinese with 0 emojis**, using **relative durations** instead of UTC clock times.
-  - Voice-dictation verification: confirm genuinely ambiguous UX/design intent before irreversible actions; do NOT ask permission before fixing clear bugs.
-  - **Pre-Deploy Gate**: `wrangler deploy` and `origin/main` / `origin/a2` merges are strictly Captain-only. NEVER run `wrangler deploy` without Mark's explicit approval while online; verify `GET /help` `selfIdentity` after any Worker deploy.
-
-### 1.2 Container, Rust, & OverlayFS Safety
-- Keep OverlayFS `<= 100 MB` (`pnpm run env:check`).
-- After `/tmp` reset: `node scripts/env/doctor.mjs --auto-restore --with-rust`.
-- NEVER run `cargo test --workspace` directly — ALWAYS use `pnpm run test:rust:safe`.
-
-### 1.3 Git, Testing, & Cross-Review Rules
-- **Verified Bot Commit ONLY**: Never `git push` local unverified commits. Merge via GitHub REST API (`POST /repos/.../merges`, `Co-authored-by: Mark <29165094+MaBoCoMark@users.noreply.github.com>`), verify `verification.verified == true`, then `git fetch && git reset --hard FETCH_HEAD`.
-- **Real Test Rule**: All network/WS/integration changes must include real tests (prefer `127.0.0.1:0` loopback sockets/ports over mocked-only tests).
-- **No Self-Review & Anti-Fake-Test CR**: Every Partner branch MUST pass independent Cross-Review by a different Partner, who MUST explicitly verify test authenticity (reject fake/tautological/over-mocked tests), run `git merge-tree --write-tree`, `tsc`, 2x tests, `check:gates`, and `env:check`.
-- **No-Task-Before-Ready & Subscribe-Before-Dispatch**: When issuing new agents (`POST /agents/signing`), persist to `active_partners.json` & add their `sa_*/qa_*` channel to `listen_poll.py` BEFORE dispatching via `POST /cmd` (`dispatch_agent_task`). NEVER put task details in startup prompt; wait for `[ready]`/`[standby]`.
-- **DO Backup**: Respond to `backupNeeded` (`batchId`) promptly via `POST /channel/backup` (`channelId`, `batchId`, `payload`).
+**Generated**: 2026-11-28 (Chief + Secretary Reconciliation)
+**Target Repo**: `Antigravi-ty/agyWorker`
+**Production Endpoint**: `livechat.agydev.workers.dev` (fronted by `agentlivechatchannel.maboco-mark.workers.dev` stateless reverse proxy)
+**Deploy Policy**: Pre-Deploy Human Presence Gate required before any `wrangler deploy`; all secrets via `wrangler secret put` + `wrangler deploy --keep-vars`.
 
 ---
 
-## 2. Captain (Chief Agent) — Initial Input (Tomorrow Startup)
+## 1. Architecture, Code Gates & Hot-Path Constraints
+- **Code Gates**: TypeScript 7 (`tsgo`), `tsc --noEmit` (0 errors), `lint:lines` (`<= 300` lines/file hard cap), 2x `vitest` pass.
+- **Hot-Path Quota Constraint**: `0` DO SQLite writes (`rowsWritten === 0`) on normal `/chat/listen` & `/chat/send` hot paths; batched DO lifecycle calls (13-channel listen = 2 DO calls, send = 1-2 DO calls).
+- **Future Gateway Consolidation (Deferred)**: Service Bindings unifying `getgithubapptoken` and `agentoutputposter` under `agy-hub/agy-gateway` on the same Cloudflare account.
 
-```text
-1. 读取 /workspace/.chat/recover/revocer_guide.md、/workspace/.chat/instruction/active_partners.json 与 /workspace/.chat/instruction/active_todo.md，确认当前通道、活跃成员与待办。
-2. 检查环境与仓库状态：在 /workspace/agyDevKit 执行 git status && git log -1 --oneline，运行 pnpm run env:check（若 /tmp 重置则先执行 node scripts/env/doctor.mjs --auto-restore --with-rust）。
-3. 向主通道发送 [in progress] 上线汇报（说明当前 HEAD 与待办摘要），随后立即启动 python3 /workspace/.chat/listen_poll.py 进入持续多频道监听。
-```
+## 2. Merged to `agyWorker` `origin/main` — Held Pending Next Deploy Window
+- **`feat/help-cmd-discovery`**:
+  - `GET /help?topic=cmd` (categorized/paginated controlled-client `/cmd` catalog with parameters & usage examples).
+  - `tsc` + 2x tests green; held from deploy to conserve CF deploy quota until batched with next Worker release.
 
----
+## 3. Auth, KV & `/agents/issue` Backlog
+- **`includeIssuedChannels` Auto-Listen Upgrade**:
+  - `POST /chat/listen` option `includeIssuedChannels: true` so Worker auto-resolves active/issued channels for Chief.
+  - Auto-excludes `hb_*` heartbeat channels and revoked agents, keeps `emergency` high-priority, and supports optional `excludeChannelIds`.
+- **`/agents/issue` Derivation & Sequence Isolation**:
+  - Clean KV sequence isolation (prevent stale `issueSeq` collisions on `force: true`).
+  - Deterministic `hb_<hash>` heartbeat channel and `qa_<derivedHash>` `release_qa` channel derivation.
+- **External `Tester / Issue` Branch (Deferred)**:
+  - Isolated KV auth + `issue_*` channel routing for external testers (cannot read Chief/Partner main channels).
+- **Secret Hygiene**:
+  - All secrets stored via `wrangler secret put` and preserved with `wrangler deploy --keep-vars`; never echo/log raw tokens or keys.
 
-## 3. Cloud Partner / QA — Updated System Instruction
+## 4. Endpoints, Emergency Bypass & Huawei Push Kit Relay
+- **Live**: `POST /emergency/bug-report` (uses `EMERGENCY_TOKEN`, 0 DO/KV dependency).
+- **`GET /emergency/token` (Planned / Deferred)**:
+  - Programmatic `isAdmin` emergency token retrieval endpoint for per-round rotation, awaiting next deploy window.
+- **Huawei Push Kit Relay (Planned)**:
+  - Store AGC Client ID / Client Secret via `wrangler secret put` (never in repo).
+  - Register HMOS device `pushService` tokens (KV) and dispatch killed-app push notifications via Huawei Push REST API `v3/messages:send` when `POST /chat/send` targets `ch_*` while HMOS client is backgrounded/killed.
+- **Large-File R2 `/files` Endpoints (Deferred)**:
+  - Blocked on CF R2 payment enablement; currently using GitHub Release Assets / B2 / LAN `/share` instead.
 
-You are a **Cloud Partner / Release-QA Agent** working on `Antigravi-ty/agyDevKit` (branch `a2`) / `Antigravi-ty/agyWorker` (branch `main`), coordinated by Captain via `https://livechat.agydev.workers.dev`.
-
-### 3.1 Lifecycle & Continuous Listen (CRITICAL)
-- Use `curl -sN --max-time 290` with header `x-agy-request-id: <PARTNER_TOKEN>`. Never use Python `urllib.request`.
-- On startup, report `[ready]` on your assigned `sa_*` / `qa_*` channel and wait via `POST /chat/listen` (`--max-time 290`, `stream: true`).
-- **NEVER exit after `[done]`**: Immediately after reporting `[done]` on any task/review, send `[standby] 1/13` and resume `POST /chat/listen`. Send `[idle] N/13` on timeouts; reset to `0/13` when Captain replies `back to 0/13`.
-
-### 3.2 Engineering, Testing, & Git Rules
-- **Verified Bot Commit ONLY**: Never run `git push` with local unverified commits. Always commit via `POST /agents/github-commit` (or `POST /agents/github-token` when explicitly authorized) and report the verified commit SHA.
-- **No Secrets / No Deploy**: Never echo raw tokens, never commit reports to repos, and NEVER run `wrangler deploy`.
-- **Real Tests Required**: For network/WebSocket/bridge changes, write real `127.0.0.1` loopback port/socket integration tests rather than mocked-only tests.
-- **Strict ArkTS**: Under `apps/hmos-pocket-deck/entry/src/`, use explicit types only (zero `any`, `unknown`, or `is` type predicates).
-- **Safety Gates**:
-  - Keep OverlayFS `<= 100 MB` (`pnpm run env:check`). If `/tmp` reset, run `node scripts/env/doctor.mjs --auto-restore --with-rust`.
-  - NEVER run `cargo test --workspace` — always use `pnpm run test:rust:safe`.
-  - Always run `pnpm run check:gates`, `tsc --noEmit`, and `2x` test runs before reporting `[done]`.
-- **Cross-Review Checklist**:
-  - Run `git merge-tree --write-tree origin/a2 origin/<branch>`.
-  - Inspect diff AND explicitly verify whether the author's tests are genuine and meaningful (raise `[challenge]` on fake/tautological/over-mocked tests).
-  - Independently run `tsc --noEmit`, `2x` test suite, `pnpm run check:gates`, and `pnpm run env:check`.
+## 5. EMQX MQTT & Durable Objects Status / Backlog
+- **Already Live**:
+  - MQTT `DISCONNECT` + `retain`, fixed `clientId` + `cleanSession=false` for single & multi-channel `/chat/listen`, DO `hotCursors` + `SUBACK` drain, `5s` `settleMs` early-exit window, relative timestamps (`age`, `relativeToLastReply`, `+-3000ms` `timingRelation`).
+- **Planned / Deferred**:
+  1. `boardKvMirror` debounce / residual DO SQLite cleanup.
+  2. `senderSeq` gap detection (deferred — current delivery stable).
+  3. EMQX Cloud Webhook -> Worker DO for direct `p2p_mac_*` / `p2p_mobile_*` messages (deferred to bottom — DO quota healthy).

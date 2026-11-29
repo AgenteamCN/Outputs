@@ -1,70 +1,119 @@
-# Code Review、QA 与 7 项宏观轮询循环检验规范
+# Master Backlog & Codebase Audit Report (`origin/a2` @ `943a1b6b` + `agyWorker`)
 
-本规范汇总当前团队的 **Code Review（CR）**、**Quality Assurance（`release_qa`）** 以及 **空闲时 7 项宏观轮询循环检验（7-Item Macro Rotational Sweep）** 的执行逻辑，供 Captain / Partner / Captain V2 直接复用。
-
----
-
-## 一、Code Review（CR）检查逻辑（每个分支合并前必过）
-
-1. **严格禁止自审（No Self-Review）**
-   - 作者 Partner 完成修改并提交后，由 Captain 派发给**另一位独立 Partner**，在干净的 git worktree 中执行审查。
-2. **合并冲突预检**
-   - 执行 `git fetch origin` 与 `git merge-tree --write-tree origin/a2 origin/<branch>`，确认与基线无冲突。
-3. **Diff 与质量审查**
-   - 逐行检查 `git diff origin/a2...origin/<branch>`：
-     - 改动是否聚焦需求、无多余副作用；
-     - 是否存在静默吞错、未授权 fallback、循环依赖、裸 `eprintln!`/`println!`、或绕过门禁的写法；
-     - HarmonyOS ArkTS（`apps/hmos-pocket-deck/entry/src/`）是否保持强类型（零 `any`、`unknown`、`is` 类型谓词）。
-4. **测试真实性核查（Anti-Fake-Test Gate）**
-   - 专门核对作者新增/修改的测试是否真实有效：
-     - 网络、WebSocket、LAN Bridge 改动优先使用真实 `127.0.0.1:0` loopback 端口/套接字做集成测试；
-     - 若发现纯 mock 自圆其说、tautological（永远为真）或删减断言的假测试，直接报 `[challenge] CR FAIL`。
-5. **门禁双遍复跑**
-   - 在独立检出分支上依次执行：
-     - `tsc --noEmit`（及受影响前端 `vite build`）
-     - 受影响模块 `vitest run` **连续 2 遍**
-     - 受影响 Rust crate 单测（`pnpm run test:rust:safe` 或 `CARGO_PROFILE_TEST_DEBUG=0 node scripts/env/rust-test-safe.mjs --crate <name>`）**连续 2 遍**（禁止直接 `cargo test --workspace`）
-     - `pnpm run check:gates`（静态防呆门禁 + 假测试检测）
-     - `pnpm run env:check`（OverlayFS 必须 `<= 100 MB`）
-6. **合入与同步**
-   - 只有 CR 报告 `[done] CR PASS` 且全部计数无误后，才由 Captain 执行 **Verified Bot Merge**（`Co-authored-by: Mark <29165094+MaBoCoMark@users.noreply.github.com>`），确认 `verification.verified == true` 后同步主仓并推到 Mac。
+Consolidated from 4 parallel **strictly read-only** audits (`atlas-102` Parts A & D; `victor_042c18a4` Parts B & C) on `2026-11-29`. No code was modified during this audit; this document serves as the complete handoff specification for **Captain V2**.
 
 ---
 
-## 二、Quality Assurance（`release_qa`）检查逻辑（集成与发版阶段）
+## Executive Summary
 
-由独立于开发者的 `release_qa` 角色执行，关注跨模块整体质量：
-1. **端到端集成验收**：按实际链路验证前后端/桌面端/HMOS 协同行为（如 LAN WS、EMQX、Pocket Deck、`/cmd` 审批闭环），不以单测代替端到端。
-2. **静态防呆门禁基线维护**：审计 `pnpm run check:gates` 的规则与 allowlist（`rust-bare-stdio`、`arkts-web-bridge-contract`、`hmos-resource-ref`、`fake-test-detector` 等），推动基线只减不增。
-3. **跨平台构建核验**：检查 GitHub Actions（如 `hygemi-setup-windows.yml`）编译输出与平台特有告警（`#[cfg(windows)]` 等）。
-4. **7 项宏观轮询循环检验的统筹与抽检**：在研发空闲窗口协调并复核各模块的轮询体检产出。
-
----
-
-## 三、7 项宏观轮询循环检验（7-Item Macro Rotational Sweep）
-
-当 Partner 空闲、无高优先级 Bug/需求阻塞时，按**模块轮转（Per-Module Rotation）**派发以下 7 项体检（**先只读扫描出结论报告到 `/workspace/.chat/conclusion/`，由 Captain 分批分诊后再开分支修复，避免多人同时改同一模块**）：
-
-1. **Performance Tuning & Decoupling（性能调优与解耦 — 第一优先级）**
-   - 检查高频全量快照广播/深拷贝/大数组重渲染（React 组件订阅粒度、Zustand selector、rAF 合并、高频 bridge/IPC 节流）；
-   - 检查前后端/模块间紧耦合与大文件职责过载，提出可落地的增量同步或拆分方案。
-2. **Circular Dependencies（循环依赖）**
-   - 检查 TS/JS 模块互相 import、Rust module 环形依赖、跨层反向引用。
-3. **Silent Errors & Swallowed Exceptions（静默吞错）**
-   - 检查空 `catch {}`、`.catch(() => {})`、忽略 `Result` / `let _ = ...` 导致失败被掩盖的路径（核心链路需显式打日志或向上传播）。
-4. **250s Watchdog & Unbounded Timeouts（250s 看门狗与无界超时）**
-   - 检查所有网络请求（`fetch`）、WebSocket、子进程、`Command` 调用是否设置了明确超时（不超过 250s/合理上限），防止无限挂死。
-5. **Unauthorized Fallbacks（未授权静默回退）**
-   - 检查未经过设计确认的静默降级（如失败时悄悄回退到旧协议/假数据/默认空值，掩盖真实故障，违反 Fail-Closed 原则）。
-6. **Version Regression（版本回退）**
-   - 核对近期合并后是否出现旧逻辑回流、已修复问题复发、依赖版本或构建配置被意外覆盖。
-7. **Duplicate Helpers / Implementations（重复辅助函数与重复实现）**
-   - 检查跨 app / package 重复拷贝的工具函数（如格式化、parser、dedup set、WS/EMQX 连接辅助），评估收敛到共享包（`packages/*`）的可行性，但避免为了抽象而过度耦合。
+| Area | Status | Key Actionable Items for Captain V2 |
+|---|---|---|
+| `emqx-live-chat` LAN Auto-Connect | **PARTIAL** | `DEFAULT_LAN_DIRECT_CONFIG.lanEnabled` defaults to `false` (`storage.ts:463`), causing startup & `probeLanRecovery` to skip LAN WS whenever `brokerUrl` is set. |
+| `p2p-remote-controller` UI Consolidation | **PARTIAL** | 13 PocketDeck/LAN/desktop components exist only in `p2p-remote-controller` and are not yet ported to `emqx-live-chat`. |
+| Multi-Captain `agentBoard` Isolation | **PARTIAL** | Single global `AGENT_BOARD_STORAGE_KEY` in `p2p-remote-controller` & `emqx-live-chat` overwrites across Captains on any `parsed.agentBoard` message. |
+| `senderSeq` Gap Detection | **NOT DONE** | 0 matches in `agyDevKit` & `agyWorker`; needs monotonic per-`(channelId, sender)` `senderSeq` + client gap catch-up. |
+| EMQX Webhook / Dual-Send to DO | **NOT DONE** | 0 matches in `agyDevKit` & `agyWorker`; needs `POST /emqx/webhook` + EMQX rule engine. |
+| `agyWorker` Polish (`includeIssuedChannels`, `Tester/Issue`, `GET /emergency/token`) | **PARTIAL** | `GET /emergency/token` & `boardKvMirror` are in code (pending deploy/secrets); `includeIssuedChannels` & `Tester/Issue` workflow are NOT DONE. |
+| HMOS Voice Hotwords + Cloud Sync | **PARTIAL** | Lexicon UI/bridge done; `HMOS_SPEECH_DEFAULT_SETTINGS.hotwords` is `[]` (`hmosSpeechSettings.ts:54`) and no cloud sync. |
+| HMOS PenKit / Battery Wattage / Multi-Window / PasteButton | **NOT DONE / PARTIAL** | `batteryInfo.voltage`/`nowCurrent` missing; `PocketDeckView.tsx:144,305,494` uses `localStorage` for channel/draft; `launchType`, `PenKit`, `PasteButton` not added. |
+| HMOS Push Kit (`@kit.PushKit`) | **PARTIAL** | `PushServiceHelper.ets` + `PushPreflight.ts` done; blocked on Mark's AGC `client_id` + Service Account Key JSON (`PS256` JWT in `agyWorker`). |
+| Linux HMOS R2 Links & TS-AST ArkTS Gate | **PARTIAL** | `--with-hmos` hooks exist (`bootstrap.sh:280-324`), no default R2 URLs; `hard-gates.mjs` has regex gate only, no `ts.createSourceFile` AST gate. |
+| `apps/quick-git` Rename (`branch-lens` / `branch-deck`) | **NOT DONE** | 44 files across 6 areas impacted; `/cmd` `restore` skips untracked files & `diff` hardcodes `targetRef: null`. |
+| `apps/agy-task-manager` (P2 SSE, `.oneshot.partial`, token delta, step stop) | **DONE** | All 4 verified implemented & tested in `origin/a2`. |
+| `apps/agy-terminal` (Runner & High-Risk `/cmd`) | **DONE / BY DESIGN** | Thin Rust runner (`707` lines), `safe_eprintln!`, bounded timeouts; shell `/cmd` intentionally blocked. |
+| `apps/hygemi-setup` (`GRANT_ALREADY_INSTALLED`) | **DONE** | Idempotent same-machine retry verified (`hygemi_setup.rs:790-798`); minor unused `mut` warning at `orchestrator.rs:377`. |
+| `scripts/` (`devWatch cargo-sweep`, `check:gates` allowlist) | **DONE / PARTIAL** | `cargo-sweep` done; 11 baseline allowlist items remain (`PinningUtils.ts:69-72`, `hygemi-setup/src/*.rs`). |
 
 ---
 
-## 四、循环检验执行节奏（空闲调度规则）
+## Part A: `apps/emqx-live-chat`, `apps/p2p-remote-controller`, `packages/emqx-chat-core`
 
-1. **一模块一轮转**：每次只让空闲 Partner 扫描一个尚未体检或刚经历大改的模块（如 `apps/p2p-remote-controller`、`apps/emqx-live-chat`、`apps/hmos-pocket-deck`、`apps/agy-terminal`、`apps/quick-git`、`packages/*`、`scripts/*`）。
-2. **先报告、后修复**：只读扫描产出报告后，Captain 根据严重程度（High -> Medium -> Low）排队拆分成小分支，每条修复分支同样走完 **CR + 双遍测试 + Verified Bot Merge**。
-3. **随时让路**：一旦 Mark 提出新需求或线上 Bug，空闲循环检验立即暂停让路，优先保障主线交付。
+### A1. `emqx-live-chat` Startup Auto-Connect to LAN WS — **PARTIAL**
+- **Root Cause of "emqx live chat不会主动连接局域网" on `943a1b6b`**:
+  1. `apps/emqx-live-chat/src/utils/storage.ts:463`: `DEFAULT_LAN_DIRECT_CONFIG.lanEnabled` defaults to `false`.
+  2. `apps/emqx-live-chat/src/hooks/useEmqxLiveChat.ts:1304-1308`: When `cfg.brokerUrl.trim()` is configured, mount `useEffect` calls `connect()`.
+  3. `apps/emqx-live-chat/src/hooks/useEmqxLiveChat.ts:683,795-835`: `connect()` checks `const lanReady = lanCfg.lanEnabled;` — because `lanEnabled` is `false`, `connect()` skips probing LAN WS and connects straight to EMQX.
+  4. `apps/emqx-live-chat/src/hooks/useEmqxLiveChat.ts:1205,1216`: `probeLanRecovery` also gates on `lanConfig.lanEnabled`.
+  5. `apps/emqx-live-chat/src/services/lanDirectClient.ts:173-203`: `getDefaultLocalLanWsCandidates()` only adds `window.location.hostname` if `isPrivateLanOrMdnsHost(hostname)` is true, otherwise only `127.0.0.1:14210`.
+- **Spec**: Default `DEFAULT_LAN_DIRECT_CONFIG.lanEnabled` to `true` (or probe local LAN candidates whenever `lanEnabled !== false` even when `brokerUrl` is set, with 800-1500ms timeout and EMQX fallback).
+
+### A2. `p2p-remote-controller` UI Consolidation into `emqx-live-chat` — **PARTIAL**
+- **Already in `emqx-live-chat`**: `ChannelListPanel`, `AgentBoardPanel`, `ChatStreamPanel`, `TodoSyncPanel`, `DiagSourcesPanel`, `ConnectionSettingsPanel`.
+- **Missing from `emqx-live-chat` (only in `apps/p2p-remote-controller/src/components/`)**:
+  1. PocketDeck tabs: `PocketDeckLlmControlTab.tsx`, `PocketDeckOutputsTab.tsx` + `InlineDiffView.tsx`, `PocketDeckDirectTab.tsx`, `PocketDeckBridgeTab.tsx` + `ManagedWindowSidebar.tsx` + `SafariControlStrip.tsx`.
+  2. LAN utilities: `LanClipboardBar.tsx`, `LanSharingModal.tsx`.
+  3. Desktop/ecosystem cards: `HygemiSetupCard.tsx`, `CellularP2pSettingsCard.tsx`, `QuickGitGraphView.tsx`, `QuotaAlertsBanner.tsx`, `DebugConsoleTabs.tsx`, `BatchDispatchApprovalPreview.tsx`.
+
+### A3. Monolith & Rotational Sweep Highlights
+- **Monoliths to decompose**: `PocketDeckView.tsx` (2,836 lines), `lan_server.rs` (2,625 lines), `useEmqxLiveChat.ts` (1,702 lines), `emqxCommandRouter.ts` (1,324 lines).
+- **Subprocess timeouts**: `lan_server.rs:116` (`git rev-parse`) and OS URL openers (`lan_server.rs:1884-1898`, `hygemi_setup.rs:1465-1489`, `commands.rs:2103-2114`) use raw `std::process::Command::new` without `run_command_with_timeout`.
+- **Sticky params**: `open_safari_windows` / `open_new_window` verified one-shot (`emqxCommandRouter.ts:391-425`, `emqxCommandRouter.test.ts:1555`).
+
+---
+
+## Part B: `apps/agy-task-manager`, `apps/agy-terminal`, `apps/quick-git`, `scripts/`
+
+### B1. `apps/agy-task-manager` — **DONE**
+- **P2 SSE pause/resume & `Last-Event-ID`**: `stream_runner.rs:24-165,989-1017`, `task_commands.rs`, `taskIpcClient.ts:111-126`, `TaskOutputViewer.tsx:578-595`.
+- **`.oneshot.partial`**: `paths.rs:125-128`, `task_registry.rs:1059-1091`, `task_commands.rs:697-745,910-1010`, `TaskOutputViewer.tsx:476-492`.
+- **Token delta**: `stream_runner.rs:744-750` (`compute_step_usage_delta`) + `delta_text` IPC streaming.
+- **Step stop**: `stream_runner.rs:707-790` + `taskPersistence.ts:528`.
+
+### B2. `apps/agy-terminal` — **DONE / BLOCKED BY DESIGN**
+- Thin 707-line Rust headless runner (`apps/agy-terminal/src-tauri/src/main.rs`) delegating to `packages/runner-core` (loopback `47821`). Uses `safe_eprintln!` and `run_command_with_timeout` (`2s`/`3s`/`20s`).
+- High-risk shell `/cmd` (`run_terminal_command`, `shell_exec`, `exec_shell`, `terminal_command`) intentionally disabled (`emqxCommandRouter.ts:1039-1045`).
+
+### B3. `apps/quick-git` — **NOT DONE (rename)** / **DONE (`/cmd` guards)**
+- **Rename impact (`quick-git` -> `branch-lens` / `branch-deck`)**: **44 files** across `apps/quick-git/` (14+ files + dir), `apps/p2p-remote-controller/` (19 files), `apps/unified-tray/` (7 files), `apps/hygemi-windows/src/services/macProxyApprovalCoordinator.test.ts:142`, `packages/emqx-chat-core/src/commandRegistry.ts`, `scripts/env/rust-test-safe.test.mjs`, `pnpm-lock.yaml`.
+- **Remaining `/cmd` edge cases (`commands.rs:1369-1510`, `emqxCommandRouter.ts:740-775`)**: `restore`/`discard` use `git checkout -- <paths>` (cannot discard untracked files); `diff` hardcodes `targetRef: null` (no ref-to-ref diff via `/cmd`); `checkout` aborts on dirty tree; `pull_ff` aborts on detached `HEAD`.
+
+### B4. `scripts/` — **DONE (`cargo-sweep`)** / **PARTIAL (11 allowlist items)**
+- `devWatch.ts:69-203,411-502` implements `cargo-sweep`.
+- `scripts/env/hard-gates-allowlist.json` (11 matched items): `PinningUtils.ts:69-72` (`--safe-area-inset-*`) + `apps/hygemi-setup/src/{emqx_client.rs:260,300,351; logger.rs:115; main.rs:26,29,32,41,47; p2p_transport.rs:82,209; toolchain_downloader.rs:336}`.
+
+---
+
+## Part C: Control-Plane, Chat, `/cmd`, DO Backup, `agyWorker`
+
+### C1. Deferred `agyWorker` Items (`workers/agentlivechatchannel/`)
+- `feat/help-cmd-discovery`: **DONE / SUPERSEDED** by `origin/main` (`src/routes/help.ts`, `helpSchemas.ts`).
+- `GET /emergency/token`: **DONE in code** (`src/routes/emergency.ts:264-275`, pending deploy/secret).
+- `boardKvMirror`: **DONE in code** (`src/do/boardKvMirror.ts`).
+- `Tester/Issue`: **PARTIAL** (`"tester"` role accepted in `agents.ts`, no dedicated `/issue` route).
+- `includeIssuedChannels`: **NOT DONE** — add optional `includeIssuedChannels?: boolean` to `GET /agents` (`routes/agents.ts` + `storage/d1KvAgents.ts`).
+- `HMOS Push Kit` relay: **NOT DONE** — add `POST /push/register` + `POST /push/send` (`PS256` JWT to Huawei Push Kit v3).
+
+### C2. Multi-Captain `agentBoard` Isolation — **PARTIAL**
+- **Collision**: Single global `AGENT_BOARD_STORAGE_KEY` in `p2p-remote-controller` (`agentBoard.ts:23-39`, `useEmqxConnection.ts:601-603`, `usePocketDirectChat.ts:617-620`) and `emqx-live-chat` (`useEmqxLiveChat.ts:1054-1056`, `storage.ts:277-297`) overwrites on any `parsed.agentBoard`.
+- **Spec**: Key `AgentBoardSnapshot` by `captainId`/`channel` (`Record<string, AgentBoardSnapshot>`) and filter `board.agents` by active channel's owning Captain.
+
+### C3. Backup, EMQX Webhook, `senderSeq`, `/cmd` Discovery
+- `POST /channel/backup` + R2 backup: **DONE**.
+- `/cmd` discovery (`commandRegistry.ts` + `emqxCommandHelp.ts`): **DONE**.
+- **EMQX Webhook (`POST /emqx/webhook`)**: **NOT DONE** (0 matches).
+- **`senderSeq` gap detection**: **NOT DONE** (0 matches).
+
+---
+
+## Part D: `apps/hmos-pocket-deck`, `apps/hygemi-setup`, HMOS Tooling/Gates
+
+### D1. HMOS Voice Hotwords + Cloud Sync — **PARTIAL**
+- UI/bridge done (`hmosSpeechSettings.ts:143-167`, `HmosTelemetryAndSpeech.ets:153,204-205,383-384`).
+- **Missing**: `HMOS_SPEECH_DEFAULT_SETTINGS.hotwords` is `[]` (`hmosSpeechSettings.ts:54`), and no cloud sync.
+
+### D2. Linux `command-line-tools` (`hvigorw`) R2 + TS-AST ArkTS Gate — **PARTIAL**
+- `--with-hmos` tmpfs layout done (`bootstrap.sh:280-324`, `doctor.mjs:39,194`), but no default R2 URLs at `bootstrap.sh:301`.
+- `hard-gates.mjs:401-412,646` has regex gate only; no `ts.createSourceFile` AST visitor for `apps/hmos-pocket-deck/entry/src/main/ets/**/*.ets`.
+
+### D3. Native `PasteButton` — **NOT DONE**
+- 0 matches; add `@kit.ArkUI` `PasteButton` + `pasteboard.getSystemData()` in `apps/hmos-pocket-deck/entry/src/main/ets/pages/Index.ets`.
+
+### D4. Exact Integration Points (`apps/hmos-pocket-deck` & `PocketDeckView.tsx`)
+- **PenKit (`@kit.Penkit`)**: **NOT DONE** — `Index.ets` (`HandwriteComponent` / `SourceTool.PEN`), `build-profile.json5` is `5.0.3(15)` (>= API 12).
+- **`@ohos.batteryInfo` wattage**: **PARTIAL** — `HmosTelemetryAndSpeech.ets:583-587` & `HmosBridge.ets:174-176` omit `voltage` (uV) & `nowCurrent` (mA, API 12+).
+- **Multi-window & storage isolation**: **NOT DONE** — `PocketDeckView.tsx:144,305,494` uses `localStorage` for `agy_pocket_chat_draft_v1` & `agy_pocket_selected_channel_v1` (move to `sessionStorage`); `module.json5:17-41` lacks `launchType` (`multiton`/`specified`) and `EntryAbility.ets` lacks `setMissionLabel`.
+- **Push Kit (`@kit.PushKit`)**: **PARTIAL** — `PushServiceHelper.ets:20-58` + `PushPreflight.ts` done; missing `module.json5` `client_id` (blocked on AGC), `notificationManager.requestEnableNotification` + `pushService.on('tokenUpdate', ...)` in `EntryAbility.ets`, and `agyWorker` PS256 JWT relay.
+
+### D5. `apps/hygemi-setup` — **DONE (1 minor gap)**
+- `GRANT_ALREADY_INSTALLED` idempotency verified (`hygemi_setup.rs:790-798`).
+- Minor gaps: `apps/hygemi-setup/src/orchestrator.rs:377` unused `mut` warning on Linux `--lib`; `rust-test-safe.mjs` omits standalone `apps/hygemi-setup/Cargo.toml`.
